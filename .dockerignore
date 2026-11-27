@@ -1,0 +1,16 @@
+# Local virtual environments: the image builds its own Linux .venv with uv.
+# Copying a Windows .venv would overwrite it and break the container.
+.venv/
+.venv-*/
+
+# Secrets must never end up in an image
+.env
+firebase-service-account.json
+
+# Not needed at runtime
+**/__pycache__/
+.git/
+.idea/
+.vscode/
+kabir/
+*.bat

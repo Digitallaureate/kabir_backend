@@ -1,5 +1,8 @@
-# Use Python 3.11 slim image with latest security patches
-FROM python:3.11.8-slim
+# Python 3.13 slim image, same Python version as local development (.python-version)
+FROM python:3.13-slim
+
+# uv binary, pinned to the same version used locally
+COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /usr/local/bin/uv
 
 # Set working directory
 WORKDIR /app
@@ -17,12 +20,25 @@ RUN apt-get update && \
 # Create a non-root user for security
 RUN useradd --create-home --shell /bin/bash --uid 1000 app
 
-# Copy requirements first for better caching
-COPY requirements.txt .
+# uv settings:
+# - compile .pyc at build time so cold starts are faster
+# - use the image's Python, never download another one
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_PYTHON_DOWNLOADS=never
 
-# Upgrade pip and install dependencies securely
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir -r requirements.txt
+# Copy only the dependency files first, so this layer is cached
+# and rebuilt only when dependencies change (not on every code change)
+COPY pyproject.toml uv.lock .python-version ./
+
+# Install the exact versions from uv.lock into /app/.venv
+# --frozen: fail if uv.lock is out of date instead of re-resolving
+# --no-dev: skip development-only dependencies (e.g. pytest)
+# --no-install-project: install dependencies only, the code is copied below
+# --no-cache: keep the image small
+RUN uv sync --frozen --no-dev --no-install-project --no-cache
+
+# Use the virtual environment's python/uvicorn by default
+ENV PATH="/app/.venv/bin:$PATH"
 
 # Copy application code and set proper ownership
 COPY --chown=app:app . .
