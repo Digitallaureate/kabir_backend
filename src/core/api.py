@@ -1,4 +1,6 @@
 from fastapi import FastAPI, APIRouter, HTTPException, Request
+
+from ..config.settings import settings
 from ..database.firebase import firebase_config
 from src.modules.historical_site.controller import router as historical_site_router
 from src.modules.process_text.controller import router as process_text_router
@@ -17,6 +19,7 @@ async def health_check(request: Request):
     """Health check endpoint"""
     data = {
         "status": "healthy",
+        "environment": settings.ENVIRONMENT,
         "firebase_connected": firebase_config.db is not None
     }
     return success_response(request=request, data=data)

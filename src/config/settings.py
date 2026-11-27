@@ -1,10 +1,11 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from functools import lru_cache
-from typing import Optional
+from typing import Literal, Optional
 
 class Settings(BaseSettings):
     # App Settings
-    PROJECT_NAME: str = "EcoStory Backend API"
+    PROJECT_NAME: str = "Kabir Backend"
+    PROJECT_DESCRIPTION: str = "Backend API for Kabir application"
     VERSION: str = "1.0.0"
     DEBUG: bool = False
     PORT: int = 8000
@@ -12,6 +13,9 @@ class Settings(BaseSettings):
     
     # Cache Settings
     CACHE_TTL_SECONDS: int = 300
+
+    # environment
+    ENVIRONMENT: str = "dev"
     
     # Firebase Settings
     FIREBASE_SERVICE_ACCOUNT_PATH: Optional[str] = "firebase-service-account.json"
