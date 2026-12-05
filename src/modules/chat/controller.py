@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Request, Depends, HTTPException, status
+from pydantic import ValidationError
 from .model import (
-    ChatCompletionProxyRequest,
-    ChatCompletionProxyResponse,
     ChatMessageRequest,
     ChatMessageResponse,
     GetOrCreateChatRequest,
@@ -58,53 +57,34 @@ async def get_or_create_chat(
 
 
 @router.post(
-    "/completions",
-    response_model=GenericResponse[ChatCompletionProxyResponse],
-    status_code=status.HTTP_200_OK,
-)
-async def create_chat_completion(request: Request, body: ChatCompletionProxyRequest):
-    """
-    Secure server-side OpenAI chat-completions proxy.
-
-    The Flutter app sends the same payload it previously sent to OpenAI,
-    but without exposing the API key on the client.
-    """
-
-    result = await ChatService.create_chat_completion(body)
-    return success_response(request=request, data=result)
-
-
-@router.post(
-    "/send-image-message",
+    "/send-message",
     response_model=GenericResponse[ChatMessageResponse],
-    status_code=status.HTTP_200_OK,
+    status_code=status.HTTP_201_CREATED,
 )
-async def send_chat_image_message(
+async def send_chat_message(
     request: Request,
     body: ChatMessageRequest,
     uid: str = Depends(verify_header_token),
 ):
     """
-    Save a user's image message, run it through OpenAI vision, store the
-    assistant's review, and return the assistant reply.
+    Send a chat message to the specified chat.
     """
     try:
-        result = await ChatService.send_chat_image_message(body, user_id=uid)
-
-        # Persist the user's latest location (best-effort, won't break the response).
-        await store_user_location(
-            user_id=uid,
-            latitude=body.latitude,
-            longitude=body.longitude,
-            location=body.currentLocation,
-        )
-
+        result = await ChatService.send_chat_message(body, user_id=uid)
         return success_response(request=request, data=result)
-    except ValueError as ve:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
-    except Exception as e:
-        logger.error(f"Endpoint Error (send_chat_image_message): {e}")
+    except ValidationError:  # bad stored data; must come before ValueError
+        logger.exception("send_chat_message invalid data chat_id=%s", body.chat_id)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to send image message: {str(e)}",
+            detail="Failed to send message",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(ve))
+    except PermissionError as pe:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(pe))
+    except Exception:
+        logger.exception("send_chat_message failed chat_id=%s", body.chat_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to send message",
         )
