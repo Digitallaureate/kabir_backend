@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 from typing import List, Optional
 
@@ -51,7 +53,17 @@ class HomeFeedResponse(BaseModel):
     latitude: float
     longitude: float
     nearby_monument: Optional[NearbyHistoricalSite] = None
-    nearby_hidden_gems: List[NearbyHiddenGem] = Field(default_factory=list, max_length=3)
+    nearby_hidden_gems: List[NearbyHiddenGem] = Field(
+        default_factory=list, max_length=3
+    )
     nearby_events: List[NearbyEvent] = Field(default_factory=list, max_length=3)
-    nearby_restaurants: List[NearbyRestaurant] = Field(default_factory=list, max_length=3)
+    nearby_restaurants: List[NearbyRestaurant] = Field(
+        default_factory=list, max_length=3
+    )
 
+
+class UserEvent(BaseModel):
+    user_id: str
+    monument_id: str
+    source: Optional[str]
+    createdAt: datetime

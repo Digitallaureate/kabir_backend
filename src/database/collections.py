@@ -7,3 +7,5 @@ class DatabaseCollections:
     USER_INSTRUCTION = "userInstruction"
     LOCATION_CONTEXT = "locationContext"
     USER_LOCATION = "user_locations"
+    USER_EVENT = "user_event"
+
