@@ -6,6 +6,7 @@ from firebase_admin import firestore
 from ...database.collections import DatabaseCollections
 from ...database.firebase import firebase_config
 from ...utils.geo import format_distance, haversine_km
+from ..user_event.service import get_linked_monument_ids
 from .model import (
     HomeFeedRequest,
     HomeFeedResponse,
@@ -118,7 +119,7 @@ class HomeFeedService:
     ) -> Optional[NearbyHistoricalSite]:
         candidates: List[Tuple[float, NearbyHistoricalSite]] = []
 
-        linked_id = HomeFeedService.fetch_linked_ids(user_id)
+        linked_id = get_linked_monument_ids(user_id)
 
         for doc in docs:
             data = doc.to_dict() or {}
@@ -316,16 +317,3 @@ class HomeFeedService:
         if hasattr(model, "model_dump"):
             return model.model_dump()
         return model.dict()
-
-    @staticmethod
-    def fetch_linked_ids(user_id: str):
-        try:
-            result = (
-                firebase_config.db.collection(DatabaseCollections.USER_EVENT)
-                .where("user_id", "==", user_id)
-                .stream()
-            )
-            return {d.to_dict().get("monument_id") for d in result}
-        except Exception as exc:
-            logger.warning("Failed to read user_event: %s", exc)
-            return set()

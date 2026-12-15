@@ -11,6 +11,7 @@ from ...config.settings import settings
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from ...modules.user_event.service import get_linked_monument_ids
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +27,9 @@ DEFAULT_DOCUMENT_ID = "global-fallback-site"
 # Default-document row is excluded from the list.
 # ---------------------------------------------------------------------------
 
-_site_cache: List[dict] = []          # list of raw dicts (pre-parsed)
+_site_cache: List[dict] = []  # list of raw dicts (pre-parsed)
 _default_assistant_id: Optional[str] = None
-_cache_expires_at: float = 0.0        # epoch seconds
+_cache_expires_at: float = 0.0  # epoch seconds
 
 
 def _fetch_all_sites() -> Tuple[List[dict], Optional[str]]:
@@ -41,9 +42,7 @@ def _fetch_all_sites() -> Tuple[List[dict], Optional[str]]:
     historical_sites_ref = firebase_config.db.collection("historical_sites")
 
     def fetch_sites():
-        return list(
-            historical_sites_ref.where("is_active", "==", True).stream()
-        )
+        return list(historical_sites_ref.where("is_active", "==", True).stream())
 
     def fetch_default():
         doc = historical_sites_ref.document(DEFAULT_DOCUMENT_ID).get()
@@ -51,10 +50,10 @@ def _fetch_all_sites() -> Tuple[List[dict], Optional[str]]:
 
     # Fire both reads concurrently so we only pay ONE network round-trip time
     with ThreadPoolExecutor(max_workers=2) as pool:
-        future_sites   = pool.submit(fetch_sites)
+        future_sites = pool.submit(fetch_sites)
         future_default = pool.submit(fetch_default)
-        docs           = future_sites.result()
-        default_aid    = future_default.result()
+        docs = future_sites.result()
+        default_aid = future_default.result()
 
     parsed: List[dict] = []
     for d in docs:
@@ -68,7 +67,7 @@ def _fetch_all_sites() -> Tuple[List[dict], Optional[str]]:
             continue  # skip invalid coords once, at cache-fill time
         data["_lat"] = site_lat
         data["_lng"] = site_lng
-        data["_id"]  = str(data.get("id", d.id))
+        data["_id"] = str(data.get("id", d.id))
         parsed.append(data)
 
     return parsed, default_aid
@@ -99,7 +98,9 @@ class HistoricalSiteService:
         logger.info("Historical-sites cache invalidated")
 
     @staticmethod
-    def find_nearby_sites(params: NearbySitesQuery) -> HistoricalSitesResponse:
+    def find_nearby_sites(
+        params: NearbySitesQuery, user_id: str
+    ) -> HistoricalSitesResponse:
         # Validate and parse coords
         try:
             user_lat = float(params.latitude)
@@ -111,6 +112,8 @@ class HistoricalSiteService:
             logger.info(
                 f"Searching for sites within {params.radius} km of ({user_lat}, {user_lng})"
             )
+
+        linked_id = get_linked_monument_ids(user_id)
 
         # ---- serve from cache (single Firestore round-trip at most) --------
         all_sites, default_assistant_id = _get_cached_sites()
@@ -135,34 +138,40 @@ class HistoricalSiteService:
             dist_km = haversine_km(user_lat, user_lng, data["_lat"], data["_lng"])
 
             if dist_km <= params.radius:
-                results.append((
-                    dist_km,
-                    HistoricalSiteWithDistance(
-                        id=data["_id"],
-                        created_at=str(data.get("created_at", "")),
-                        site_name=str(data.get("site_name", "Unknown")),
-                        site_description=str(data.get("site_description", "")),
-                        site_type=str(data.get("site_type", "")),
-                        is_active=bool(data.get("is_active", True)),
-                        location=str(data.get("location", "")),
-                        latitude=str(data.get("latitude", "")),
-                        longitude=str(data.get("longitude", "")),
-                        services=data.get("services"),
-                        assistant_id=str(data.get("assistant_id", "")),
-                        prompt=data.get("prompt"),
-                        category=data.get("category"),
-                        difficulty_level=data.get("difficulty_level"),
-                        distance=format_distance(dist_km),
-                    ),
-                ))
+                results.append(
+                    (
+                        dist_km,
+                        HistoricalSiteWithDistance(
+                            id=data["_id"],
+                            created_at=str(data.get("created_at", "")),
+                            site_name=str(data.get("site_name", "Unknown")),
+                            site_description=str(data.get("site_description", "")),
+                            site_type=str(data.get("site_type", "")),
+                            is_active=bool(data.get("is_active", True)),
+                            location=str(data.get("location", "")),
+                            latitude=str(data.get("latitude", "")),
+                            longitude=str(data.get("longitude", "")),
+                            services=data.get("services"),
+                            assistant_id=str(data.get("assistant_id", "")),
+                            prompt=data.get("prompt"),
+                            category=data.get("category"),
+                            difficulty_level=data.get("difficulty_level"),
+                            distance=format_distance(dist_km),
+                        ),
+                    )
+                )
 
         # Sort by raw float distance — no string re-parsing needed
-        results.sort(key=lambda t: t[0])
+        results.sort(key=lambda t: (t[1].id not in linked_id, t[0]))
 
         limited = [site for _, site in results[: max(0, params.limit)]]
 
         return HistoricalSitesResponse(
             sites=limited,
-            meta={"total": len(results), "showing": len(limited), "radius": params.radius},
+            meta={
+                "total": len(results),
+                "showing": len(limited),
+                "radius": params.radius,
+            },
             default_assistant_id=default_assistant_id,
         )
