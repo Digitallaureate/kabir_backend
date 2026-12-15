@@ -9,10 +9,7 @@ from ...utils.location import store_user_location
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(
-    prefix="/home",
-    tags=["Home"]
-)
+router = APIRouter(prefix="/home", tags=["Home"])
 
 
 @router.post(
@@ -45,5 +42,5 @@ async def get_home_feed(
         logger.error(f"Endpoint Error (get_home_feed): {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to build home feed: {str(e)}"
+            detail=f"Failed to build home feed: {str(e)}",
         )

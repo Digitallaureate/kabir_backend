@@ -2,11 +2,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import logging
 from typing import List, Optional, Tuple
-
 from firebase_admin import firestore
-
+from ...database.collections import DatabaseCollections
 from ...database.firebase import firebase_config
 from ...utils.geo import format_distance, haversine_km
+from ..user_event.service import get_linked_monument_ids
 from .model import (
     HomeFeedRequest,
     HomeFeedResponse,
@@ -34,8 +34,7 @@ class HomeFeedService:
         user_lng = body.longitude
 
         monument, hidden_gems, events, restaurants = HomeFeedService._fetch_sections(
-            user_lat=user_lat,
-            user_lng=user_lng,
+            user_lat=user_lat, user_lng=user_lng, user_id=user_id
         )
 
         response = HomeFeedResponse(
@@ -57,10 +56,7 @@ class HomeFeedService:
         return response
 
     @staticmethod
-    def _fetch_sections(
-        user_lat: float,
-        user_lng: float,
-    ) -> Tuple[
+    def _fetch_sections(user_lat: float, user_lng: float, user_id: str) -> Tuple[
         Optional[NearbyHistoricalSite],
         List[NearbyHiddenGem],
         List[NearbyEvent],
@@ -69,7 +65,11 @@ class HomeFeedService:
         db = firebase_config.db
 
         def fetch_historical_sites():
-            return list(db.collection("historical_sites").where("is_active", "==", True).stream())
+            return list(
+                db.collection("historical_sites")
+                .where("is_active", "==", True)
+                .stream()
+            )
 
         def fetch_trivia():
             return list(db.collection("trivia").where("is_active", "==", True).stream())
@@ -88,6 +88,7 @@ class HomeFeedService:
 
         monument = HomeFeedService._get_nearest_monument(
             docs=historical_docs,
+            user_id=user_id,
             user_lat=user_lat,
             user_lng=user_lng,
         )
@@ -112,10 +113,13 @@ class HomeFeedService:
     @staticmethod
     def _get_nearest_monument(
         docs,
+        user_id: str,
         user_lat: float,
         user_lng: float,
     ) -> Optional[NearbyHistoricalSite]:
         candidates: List[Tuple[float, NearbyHistoricalSite]] = []
+
+        linked_id = get_linked_monument_ids(user_id)
 
         for doc in docs:
             data = doc.to_dict() or {}
@@ -126,28 +130,30 @@ class HomeFeedService:
             item_lat, item_lng = coords
             distance_km = haversine_km(user_lat, user_lng, item_lat, item_lng)
 
-            candidates.append((
-                distance_km,
-                NearbyHistoricalSite(
-                    id=str(data.get("id", doc.id)),
-                    created_at=str(data.get("created_at", "")),
-                    site_name=str(data.get("site_name", "Unknown")),
-                    site_description=str(data.get("site_description", "")),
-                    site_type=str(data.get("site_type", "")),
-                    is_active=bool(data.get("is_active", True)),
-                    location=str(data.get("location", "")),
-                    latitude=str(data.get("latitude", "")),
-                    longitude=str(data.get("longitude", "")),
-                    services=data.get("services"),
-                    prompt=str(data.get("prompt", "")),
-                    distance=format_distance(distance_km),
-                ),
-            ))
+            candidates.append(
+                (
+                    distance_km,
+                    NearbyHistoricalSite(
+                        id=str(data.get("id", doc.id)),
+                        created_at=str(data.get("created_at", "")),
+                        site_name=str(data.get("site_name", "Unknown")),
+                        site_description=str(data.get("site_description", "")),
+                        site_type=str(data.get("site_type", "")),
+                        is_active=bool(data.get("is_active", True)),
+                        location=str(data.get("location", "")),
+                        latitude=str(data.get("latitude", "")),
+                        longitude=str(data.get("longitude", "")),
+                        services=data.get("services"),
+                        prompt=str(data.get("prompt", "")),
+                        distance=format_distance(distance_km),
+                    ),
+                )
+            )
 
         if not candidates:
             return None
 
-        candidates.sort(key=lambda item: item[0])
+        candidates.sort(key=lambda item: (item[1].id not in linked_id, item[0]))
         return candidates[0][1]
 
     @staticmethod
@@ -167,18 +173,20 @@ class HomeFeedService:
             item_lat, item_lng = coords
             distance_km = haversine_km(user_lat, user_lng, item_lat, item_lng)
 
-            candidates.append((
-                distance_km,
-                NearbyHiddenGem(
-                    id=str(data.get("id", doc.id)),
-                    title=str(data.get("title", "Untitled")),
-                    category=str(data.get("category", "")),
-                    content=str(data.get("content", "")),
-                    location=str(data.get("location", "")),
-                    tags=data.get("tags"),
-                    distance=format_distance(distance_km),
-                ),
-            ))
+            candidates.append(
+                (
+                    distance_km,
+                    NearbyHiddenGem(
+                        id=str(data.get("id", doc.id)),
+                        title=str(data.get("title", "Untitled")),
+                        category=str(data.get("category", "")),
+                        content=str(data.get("content", "")),
+                        location=str(data.get("location", "")),
+                        tags=data.get("tags"),
+                        distance=format_distance(distance_km),
+                    ),
+                )
+            )
 
         candidates.sort(key=lambda item: item[0])
         return [item for _, item in candidates[:3]]
@@ -223,7 +231,10 @@ class HomeFeedService:
 
         for doc in docs:
             data = doc.to_dict() or {}
-            if str(data.get("difficulty_level", "")).strip().lower() != difficulty_level:
+            if (
+                str(data.get("difficulty_level", "")).strip().lower()
+                != difficulty_level
+            ):
                 continue
 
             coords = HomeFeedService._parse_coordinates(data)
@@ -233,18 +244,20 @@ class HomeFeedService:
             item_lat, item_lng = coords
             distance_km = haversine_km(user_lat, user_lng, item_lat, item_lng)
 
-            candidates.append((
-                distance_km,
-                item_builder(
-                    id=str(data.get("id", doc.id)),
-                    title=str(data.get("title", "Untitled")),
-                    category=str(data.get("category", "")),
-                    content=str(data.get("content", "")),
-                    location=str(data.get("location", "")),
-                    tags=data.get("tags"),
-                    distance=format_distance(distance_km),
-                ),
-            ))
+            candidates.append(
+                (
+                    distance_km,
+                    item_builder(
+                        id=str(data.get("id", doc.id)),
+                        title=str(data.get("title", "Untitled")),
+                        category=str(data.get("category", "")),
+                        content=str(data.get("content", "")),
+                        location=str(data.get("location", "")),
+                        tags=data.get("tags"),
+                        distance=format_distance(distance_km),
+                    ),
+                )
+            )
 
         candidates.sort(key=lambda item: item[0])
         return [item for _, item in candidates[:3]]
@@ -280,13 +293,16 @@ class HomeFeedService:
                 else None
             ),
             "nearby_hidden_gems": [
-                HomeFeedService._serialize_model(item) for item in response.nearby_hidden_gems
+                HomeFeedService._serialize_model(item)
+                for item in response.nearby_hidden_gems
             ],
             "nearby_events": [
-                HomeFeedService._serialize_model(item) for item in response.nearby_events
+                HomeFeedService._serialize_model(item)
+                for item in response.nearby_events
             ],
             "nearby_restaurants": [
-                HomeFeedService._serialize_model(item) for item in response.nearby_restaurants
+                HomeFeedService._serialize_model(item)
+                for item in response.nearby_restaurants
             ],
             "created_at": datetime.utcnow().isoformat() + "Z",
         }
