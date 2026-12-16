@@ -59,6 +59,23 @@ class ChatMessageResponse(BaseModel):
     reply: str
 
 
+class ImageChatMessageRequest(BaseModel):
+    chatId: str
+    content: str
+    location: str
+    currentLocation: str
+    latitude: float
+    longitude: float
+    image_url: Optional[str] = None
+    message_type: EnumChatMessageType = EnumChatMessageType.TEXT
+
+
+class ImageChatMessageResponse(BaseModel):
+    user_message_id: str
+    assistant_message: Optional[str] = None
+    assistant_message_id: Optional[str] = None
+
+
 class AssistantConfig(BaseModel):
     finalInstructions: List[str]
     maxTokens: int

@@ -19,7 +19,11 @@ from .model import (
     UserInstruction,
     KnowledgeBase,
     LocationContext,
+    ImageChatMessageRequest,
+    ImageChatMessageResponse,
 )
+from ...config.settings import settings
+from fastapi import HTTPException
 from ...database.firebase import firebase_config
 from ...database.collections import DatabaseCollections
 from firebase_admin import firestore
@@ -32,6 +36,81 @@ logger = logging.getLogger(__name__)
 
 
 class ChatService:
+    @staticmethod
+    async def send_chat_image_message(
+        params: ImageChatMessageRequest, user_id: str
+    ) -> ImageChatMessageResponse:
+        if not params.image_url:
+            raise HTTPException(status_code=400, detail="Image URL is required for image messages.")
+
+        def verify_and_get_context():
+            db = firebase_config.db
+            doc = db.collection(DatabaseCollections.CHATS).document(params.chatId).get()
+            if not doc.exists:
+                raise HTTPException(status_code=404, detail="Chat not found")
+            if user_id not in ((doc.to_dict() or {}).get("participants") or []):
+                raise HTTPException(status_code=403, detail="User is not a participant in this chat")
+            return db
+
+        db = await asyncio.to_thread(verify_and_get_context)
+
+        def save_legacy_message(role, author, content, image_url, message_type=None):
+            chat_ref = db.collection(DatabaseCollections.CHATS).document(params.chatId)
+            msg_ref = chat_ref.collection(DatabaseCollections.MESSAGE).document()
+            now = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
+            data = {"id": msg_ref.id, "role": role, "user_id": author,
+                    "content": content, "created_at": now, "image_url": image_url,
+                    "location": params.location}
+            if message_type is not None:
+                data["message_type"] = message_type
+            batch = db.batch()
+            batch.set(msg_ref, data)
+            batch.update(chat_ref, {"updated_at": now})
+            batch.commit()
+            return msg_ref.id
+
+        user_message_id = await asyncio.to_thread(
+            save_legacy_message, "user", user_id, params.content,
+            params.image_url, params.message_type.value,
+        )
+
+        def get_nearby_sites():
+            docs = (db.collection(DatabaseCollections.LOCATION_CONTEXT)
+                    .where("chatId", "==", params.chatId)
+                    .order_by("created_at", direction=firestore.Query.DESCENDING)
+                    .limit(1).stream())
+            doc = next(iter(docs), None)
+            sites = (doc.to_dict() or {}).get("nearby_sites") if doc else None
+            return ", ".join(
+                f"{s.get('site_name') or 'Unknown'} with "
+                + (f"{s['distance_km']:.1f} km" if s.get('distance_km') is not None else "N/A")
+                for s in (sites or [])
+            ) or "unknown"
+
+        nearby = await asyncio.to_thread(get_nearby_sites)
+        payload = {
+            "model": settings.OPENAI_MODEL,
+            "messages": [
+                {"role": "system", "content": f"The user is currently located at {params.currentLocation}, closest monuments are {nearby}."},
+                {"role": "user", "content": [
+                    {"type": "text", "text": params.content or "What do you think about this image?"},
+                    {"type": "image_url", "image_url": {"url": params.image_url}},
+                ]},
+            ],
+            "max_tokens": 300, "temperature": 0.8, "top_p": 0.9,
+        }
+        response = await asyncio.to_thread(call_chat_completions, payload)
+        reply = extract_message_content(response)
+        assistant_id = None
+        if reply:
+            assistant_id = await asyncio.to_thread(
+                save_legacy_message, "assistant", f"img_{response.get('id')}", reply, None,
+            )
+        return ImageChatMessageResponse(
+            user_message_id=user_message_id, assistant_message=reply,
+            assistant_message_id=assistant_id,
+        )
+
     @staticmethod
     async def get_or_create_chat(
         params: GetOrCreateChatRequest, user_id: str

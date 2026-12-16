@@ -5,6 +5,8 @@ from .model import (
     ChatMessageResponse,
     GetOrCreateChatRequest,
     GetOrCreateChatResponse,
+    ImageChatMessageRequest,
+    ImageChatMessageResponse,
 )
 from .service import ChatService
 from ...core.schemas import GenericResponse, success_response
@@ -18,6 +20,30 @@ router = APIRouter(
     prefix="/chat",
     tags=["Chat"],
 )
+
+
+@router.post(
+    "/send-image-message",
+    response_model=GenericResponse[ImageChatMessageResponse],
+    status_code=status.HTTP_200_OK,
+)
+async def send_chat_image_message(
+    request: Request,
+    body: ImageChatMessageRequest,
+    uid: str = Depends(verify_header_token),
+):
+    try:
+        result = await ChatService.send_chat_image_message(body, user_id=uid)
+        await store_user_location(
+            user_id=uid, latitude=body.latitude, longitude=body.longitude,
+            location=body.currentLocation,
+        )
+        return success_response(request=request, data=result)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("send_chat_image_message failed chat_id=%s", body.chatId)
+        raise HTTPException(status_code=500, detail="Failed to send image message")
 
 
 @router.post(
