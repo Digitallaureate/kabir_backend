@@ -41,7 +41,9 @@ class ChatService:
         params: ImageChatMessageRequest, user_id: str
     ) -> ImageChatMessageResponse:
         if not params.image_url:
-            raise HTTPException(status_code=400, detail="Image URL is required for image messages.")
+            raise HTTPException(
+                status_code=400, detail="Image URL is required for image messages."
+            )
 
         def verify_and_get_context():
             db = firebase_config.db
@@ -49,7 +51,9 @@ class ChatService:
             if not doc.exists:
                 raise HTTPException(status_code=404, detail="Chat not found")
             if user_id not in ((doc.to_dict() or {}).get("participants") or []):
-                raise HTTPException(status_code=403, detail="User is not a participant in this chat")
+                raise HTTPException(
+                    status_code=403, detail="User is not a participant in this chat"
+                )
             return db
 
         db = await asyncio.to_thread(verify_and_get_context)
@@ -58,9 +62,15 @@ class ChatService:
             chat_ref = db.collection(DatabaseCollections.CHATS).document(params.chatId)
             msg_ref = chat_ref.collection(DatabaseCollections.MESSAGE).document()
             now = datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
-            data = {"id": msg_ref.id, "role": role, "user_id": author,
-                    "content": content, "created_at": now, "image_url": image_url,
-                    "location": params.location}
+            data = {
+                "id": msg_ref.id,
+                "role": role,
+                "user_id": author,
+                "content": content,
+                "created_at": now,
+                "image_url": image_url,
+                "location": params.location,
+            }
             if message_type is not None:
                 data["message_type"] = message_type
             batch = db.batch()
@@ -70,44 +80,75 @@ class ChatService:
             return msg_ref.id
 
         user_message_id = await asyncio.to_thread(
-            save_legacy_message, "user", user_id, params.content,
-            params.image_url, params.message_type.value,
+            save_legacy_message,
+            "user",
+            user_id,
+            params.content,
+            params.image_url,
+            params.message_type.value,
         )
 
         def get_nearby_sites():
-            docs = (db.collection(DatabaseCollections.LOCATION_CONTEXT)
-                    .where("chatId", "==", params.chatId)
-                    .order_by("created_at", direction=firestore.Query.DESCENDING)
-                    .limit(1).stream())
+            docs = (
+                db.collection(DatabaseCollections.LOCATION_CONTEXT)
+                .where("chatId", "==", params.chatId)
+                .order_by("created_at", direction=firestore.Query.DESCENDING)
+                .limit(1)
+                .stream()
+            )
             doc = next(iter(docs), None)
             sites = (doc.to_dict() or {}).get("nearby_sites") if doc else None
-            return ", ".join(
-                f"{s.get('site_name') or 'Unknown'} with "
-                + (f"{s['distance_km']:.1f} km" if s.get('distance_km') is not None else "N/A")
-                for s in (sites or [])
-            ) or "unknown"
+            return (
+                ", ".join(
+                    f"{s.get('site_name') or 'Unknown'} with "
+                    + (
+                        f"{s['distance_km']:.1f} km"
+                        if s.get("distance_km") is not None
+                        else "N/A"
+                    )
+                    for s in (sites or [])
+                )
+                or "unknown"
+            )
 
         nearby = await asyncio.to_thread(get_nearby_sites)
         payload = {
             "model": settings.OPENAI_MODEL,
             "messages": [
-                {"role": "system", "content": f"The user is currently located at {params.currentLocation}, closest monuments are {nearby}."},
-                {"role": "user", "content": [
-                    {"type": "text", "text": params.content or "What do you think about this image?"},
-                    {"type": "image_url", "image_url": {"url": params.image_url}},
-                ]},
+                {
+                    "role": "system",
+                    "content": f"The user is currently located at {params.currentLocation}, closest monuments are {nearby}.",
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": params.content
+                            or "What do you think about this image?",
+                        },
+                        {"type": "image_url", "image_url": {"url": params.image_url}},
+                    ],
+                },
             ],
-            "max_tokens": 300, "temperature": 0.8, "top_p": 0.9,
+            "max_tokens": 300,
+            "temperature": 0.8,
+            "top_p": 0.9,
         }
         response = await asyncio.to_thread(call_chat_completions, payload)
         reply = extract_message_content(response)
         assistant_id = None
         if reply:
             assistant_id = await asyncio.to_thread(
-                save_legacy_message, "assistant", f"img_{response.get('id')}", reply, None,
+                save_legacy_message,
+                "assistant",
+                f"img_{response.get('id')}",
+                reply,
+                None,
             )
         return ImageChatMessageResponse(
-            user_message_id=user_message_id, assistant_message=reply,
+            user_message_id=user_message_id,
+            assistant_message=reply,
             assistant_message_id=assistant_id,
         )
 
@@ -164,9 +205,16 @@ class ChatService:
         params: ChatMessageRequest, user_id: str
     ) -> ChatMessageResponse:
         start = time.perf_counter()
+        marks: Dict[str, int] = {}
+
+        def mark(name: str) -> None:
+            # milliseconds since the request started
+            marks[name] = round((time.perf_counter() - start) * 1000)
+
         try:
             # 1. Load the chat (blocking Firestore call -> thread)
             chat = await asyncio.to_thread(ChatService.getChatData, params.chat_id)
+            mark("chat_loaded")
             if chat is None:
                 raise ValueError(f"Chat with id {params.chat_id} does not exist.")
             if user_id not in chat.participants:
@@ -196,6 +244,7 @@ class ChatService:
                 asyncio.to_thread(ChatService.fetch_user_instruction, user_id),
                 asyncio.to_thread(ChatService.fetch_location_context, params.chat_id),
             )
+            mark("context_loaded")
 
             logger.info(
                 "context chat_id=%s type=%s knowledge=%s chunks=%d history=%d "
@@ -316,7 +365,27 @@ class ChatService:
             for m in recent_messages:
                 messageData.append({"role": m.role, "content": m.content})
 
-            messageData.append({"role": "user", "content": params.content})
+            if not params.image_url:
+                messageData.append({"role": "user", "content": params.content})
+            else:
+                messageData.append(
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": params.content
+                                or "What do you think about this image?",
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": params.image_url},
+                            },
+                        ],
+                    }
+                )
+
+            mark("prompt_built")
 
             user_message = await asyncio.to_thread(
                 ChatService.save_chat_message,
@@ -330,6 +399,8 @@ class ChatService:
                 ),
             )
 
+            mark("user_saved")
+
             payload = {
                 "model": assistant_config.model,
                 "messages": messageData,
@@ -342,6 +413,7 @@ class ChatService:
 
             response = await asyncio.to_thread(call_chat_completions, payload)
             llm_ms = (time.perf_counter() - llm_start) * 1000
+            mark("llm_done")
 
             reply = extract_message_content(response)
 
@@ -355,6 +427,7 @@ class ChatService:
                     role=ChatMessageRole.ASSISTANT, content=reply, location=location
                 ),
             )
+            mark("assistant_saved")
 
             logger.info(
                 "message sent chat_id=%s user_msg=%s assistant_msg=%s llm_ms=%.0f usage=%s",
@@ -372,9 +445,11 @@ class ChatService:
             )
         finally:
             logger.info(
-                "send_chat_message chat_id=%s took_ms=%.0f",
+                "send_chat_message chat_id=%s has_image=%s took_ms=%.0f marks_ms=%s",
                 params.chat_id,
+                bool(params.image_url),
                 (time.perf_counter() - start) * 1000,
+                marks,
             )
 
     @staticmethod
